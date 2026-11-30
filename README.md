@@ -17,6 +17,7 @@ usage guidelines, and contribution information.
 - 🔍 **Query KVM domains** for comprehensive backup status with integrity checks
 - 💾 **Create incremental snapshots** of virtual machines with checkpoint management
 - 🧹 **Delete unnecessary bitmaps and checkpoints** with selective or bulk cleanup
+- 📡 **Stream mode** to keep backup chains on a separate host with no access to the hypervisor
 - 📅 **Intelligent backup rotation** with configurable periods (monthly, quarterly, bi-annual, yearly)
 - 🛡️ **Enterprise-grade reliability** with 92% test coverage and comprehensive error handling
 - 📊 **Multiple output formats** including JSON, YAML, and human-readable reports
@@ -30,6 +31,9 @@ You must have the following on your host OS:
  - [virtnbdbackup](https://github.com/abbbi/virtnbdbackup)
 
 Getting these installed is out of scope for this doc.
+
+A backup host that only runs `--receive` (see [Stream Mode](#stream-mode))
+needs `unzip` instead of the three above.
 
 The app will let you know if you are missing any required programs when you 
 start running commands with it.
@@ -120,6 +124,9 @@ The following CLI switches are available when invoking VMSnap.
 | scrubType      | -      | -      | ✅     | string  | The type of item to scrub (checkpoint, bitmap, both, or * for ALL)           |
 
 *\*This happens on or after the the middle of the current period (15 days monthly, 45 days quarterly, 90 days bi-annually or 180 yearly)*
+
+`--produce` and `--receive` have switches of their own, described under
+[Stream Mode](#stream-mode).
 
 ## Status
 
@@ -261,6 +268,133 @@ time.
 ### Raw Disk Handling
 
 You can turn on raw disk handling by setting the `--raw` flag.
+
+## Stream Mode
+
+Stream mode keeps backup chains on a separate backup host that has no access
+to the hypervisor's libvirt.  The hypervisor only answers one command, which
+writes a single backup to stdout; the backup host runs that command (usually
+over ssh), checks what comes back and adds it to its chain.
+
+- `--produce` runs on the hypervisor.  It streams one full or incremental
+  backup of one domain as a zip (virtnbdbackup's `-o -` output).
+- `--receive` runs on the backup host.  It decides everything else: full or
+  incremental, the parent checkpoint, `--groupBy` and `--prune`.
+
+### Producer (hypervisor)
+
+```sh
+vmsnap --produce --domains=vm1 --level=full --statedir=/var/lib/libvirt/vmsnap
+vmsnap --produce --domains=vm1 --level=inc --parent=virtnbdbackup.4 --statedir=/var/lib/libvirt/vmsnap
+```
+
+| Switch     | Type   | Notes                                                                     |
+|------------|--------|---------------------------------------------------------------------------|
+| domains    | string | Exactly one domain name (no lists or globs)                               |
+| level      | string | `full` or `inc`                                                           |
+| parent     | string | `virtnbdbackup.N`, required for `inc` and refused for `full`              |
+| statedir   | string | Absolute path; checkpoint state is kept in `<statedir>/<domain>`          |
+| socketfile | string | As for `--backup`                                                         |
+| verbose    | boolean| Shows all of virtnbdbackup's log instead of warnings and errors only     |
+
+The zip goes to stdout and every log line to stderr.  An incremental is
+refused unless both the state directory and libvirt agree that `--parent` is
+the domain's latest checkpoint, so a lost stream or a checkpoint taken by hand
+can never produce a backup that doesn't follow the receiver's chain.  Offline
+domains are started paused for the backup and stopped again afterwards.
+
+| Exit code | Meaning                                                              |
+|-----------|----------------------------------------------------------------------|
+| 0         | The backup was streamed                                              |
+| 1         | Not exactly one domain, or the domain doesn't exist                  |
+| 3         | Another VMSnap run held the lock, or an unexpected error             |
+| 4         | virsh, qemu-img or virtnbdbackup is missing                          |
+| 9         | virtnbdbackup failed (including the receiver going away mid-stream)  |
+| 11        | `--parent` isn't the domain's latest checkpoint; nothing was written |
+| 12        | Invalid `--level`, `--parent` or `--statedir`                        |
+
+### Receiver (backup host)
+
+```sh
+vmsnap --receive --domains=vm1,vm2 --output=/backups --groupBy=bi-annual --prune \
+  --source='ssh backup@hypervisor vmbackup {domain} {level} {parent}'
+```
+
+`--source` is the command that runs the producer.  VMSnap fills in
+`{domain}`, `{level}` (`full` or `inc`) and `{parent}` (empty for a full),
+splits it on whitespace and runs it without a shell.  `--domains` must name
+each domain, as there is no libvirt to expand `*` against.  The receiver only
+needs `unzip` and Node; it doesn't need libvirt, qemu-img or virtnbdbackup.
+
+Each stream is written to a staging folder beside the chain and only added to
+the chain once it checks out:
+
+- `unzip -t` tests the CRC of every entry, and the entry names and types are
+  checked (plain files and the `checkpoints` folder only) before anything is
+  extracted.
+- The header of each disk's data must name the expected checkpoint, parent
+  and level, and an uncompressed stream must end with its stop frame.
+- The `.chksum` files that stdout mode leaves out are written, so
+  `virtnbdrestore -a verify` works on the chain.
+
+If anything fails, the chain is left as it was and marked so the next run
+takes a full.  When the producer refuses the parent (exit code `11`) the
+receiver takes a full straight away.  A full in the middle of a period moves
+the old chain aside to `<chain>.broken-<time>`, and `--prune` removes it along
+with its period.  A failed domain doesn't stop the others; the run then exits
+with code `9`.
+
+`--groupBy`, `--prune` and `--force` work as they do for `--backup`.  The
+period is taken from the backup host's clock, so a backup host on UTC starts
+new chains at midnight UTC.
+
+### Restricting the Hypervisor Side
+
+The backup host's ssh key should only be able to run the producer.  A forced
+command in the hypervisor account's `authorized_keys` can check the requested
+command and pass it to a root-owned wrapper through sudo:
+
+```
+restrict,command="/usr/local/sbin/backup-gate" ssh-ed25519 AAAA... backup-host
+```
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/vmbackup, run as root through sudo by the forced command.
+set -eu
+# Only root-owned programs: point this at the node VMSnap is installed with.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+for arg in "$@"; do
+  case "$arg" in '' | *[!A-Za-z0-9_.+-]*) echo "bad argument" >&2; exit 64 ;; esac
+done
+grep -qxF -- "$1" /etc/vmbackup-domains || { echo "domain not allowed" >&2; exit 64; }
+
+case "$#:$2" in
+  2:full) exec vmsnap --produce --domains="$1" --level=full --statedir=/var/lib/libvirt/vmsnap ;;
+  3:inc)  exec vmsnap --produce --domains="$1" --level=inc --parent="$3" --statedir=/var/lib/libvirt/vmsnap ;;
+  *)      echo "bad arguments" >&2; exit 64 ;;
+esac
+```
+
+Things to know:
+
+- **Keepalives.** If the network drops mid-stream, neither end notices on its
+  own.  Use `-o ServerAliveInterval=15 -o ServerAliveCountMax=4` in
+  `--source`, and `ClientAliveInterval 15` / `ClientAliveCountMax 4` for the
+  hypervisor account in `sshd_config`, or the producer can sit on an open
+  backup job until TCP gives up.
+- **One chain per VM.** Checkpoints belong to the VM, so don't also
+  `--backup` a domain that is being streamed: each would reset the other's
+  chain.  `--copy` is fine alongside.
+- **The lock.** `--produce` takes VMSnap's lock like every other command; keep
+  other VMSnap runs on the hypervisor away from the backup host's schedule.
+- **TPM.** virtnbdbackup doesn't back up emulated TPM state
+  (`/var/lib/libvirt/swtpm/<uuid>/`), in stream mode or otherwise.  Back it up
+  separately.
+- **Status.** `--status` needs libvirt, so it runs on the hypervisor, not on
+  the backup host.
 
 ## Scrubbing
 
