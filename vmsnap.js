@@ -15,6 +15,7 @@ import {
   scrubCheckpointsAndBitmaps,
 } from './libs/general.js';
 import { performBackup } from './libs/libnbdbackup.js';
+import { performProduce } from './libs/produce.js';
 import { printStatusCheck, SCREEN_SIZE } from './libs/print.js';
 import { setLibvirtUri } from './libs/virsh.js';
 
@@ -72,6 +73,13 @@ export const ERR_BACKUP = 9;
 // GroupBy error, an invalid groupBy was given or it doesn't match the existing
 // backups of a domain.
 export const ERR_GROUPBY = 10;
+
+// Parent mismatch, the receiver's chain doesn't end at the domain's latest
+// checkpoint, so an incremental would not follow from it (stream mode).
+export const ERR_PARENT_MISMATCH = 11;
+
+// Invalid arguments for stream mode (level, parent, state directory).
+export const ERR_INVALID_ARGS = 12;
 
 // A spinnner for long running tasks
 export const spinner = yoctoSpinner();
@@ -131,6 +139,9 @@ export const logger = winston.createLogger({
   transports: [
     new winston.transports.Console({
       levels: winston.config.cli.levels,
+      // In produce mode stdout carries the backup stream, so every log line
+      // goes to stderr.
+      stderrLevels: argv.produce ? Object.keys(winston.config.cli.levels) : [],
       silent: false,
       format: winston.format.combine(...consoleFormatOptions),
     }),
@@ -162,6 +173,8 @@ lock(lockfile, { retries: 10, retryWait: 10000 }, async (lockErr) => {
       await scrubCheckpointsAndBitmaps(argv);
     } else if (argv.backup) {
       await performBackup(argv);
+    } else if (argv.produce) {
+      await performProduce(argv);
     } else {
       await printStatusCheck(argv);
     }

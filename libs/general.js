@@ -67,10 +67,14 @@ const checkDependencies = async () => {
  * Checks the command line arguments to ensure only one command is being run.
  *
  * @param {object} options the command line options to destructure for status,
- * scrub, and backup.
+ * scrub, backup, and produce.
  */
-const checkCommand = ({ status, scrub, backup }) => {
+const checkCommand = ({ status, scrub, backup, produce }) => {
   let commandCount = 0;
+
+  if (produce) {
+    ++commandCount;
+  }
 
   if (status) {
     ++commandCount;

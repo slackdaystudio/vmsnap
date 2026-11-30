@@ -8,6 +8,7 @@ import {
   isDomainActive,
   fetchAllDomains,
   findCheckpoints,
+  findLeafCheckpoints,
   cleanupCheckpoints,
   fetchAllDisks,
   fetchBlockNodes,
@@ -201,6 +202,34 @@ describe('virsh.js', () => {
       });
 
       await expect(fetchAllDomains()).rejects.toThrow('virsh: command not found');
+    });
+  });
+
+  describe('findLeafCheckpoints', () => {
+    test('returns the leaf checkpoints from virsh output', async () => {
+      vmSnapModule.asyncExec.mockResolvedValue({
+        stdout: `virtnbdbackup.3${EOL}${EOL}`,
+        stderr: '',
+      });
+
+      const result = await findLeafCheckpoints('test-domain');
+
+      expect(result).toEqual(['virtnbdbackup.3']);
+      expect(vmSnapModule.asyncExec).toHaveBeenCalledWith(
+        'virsh checkpoint-list test-domain --leaves --name'
+      );
+    });
+
+    test('returns an empty list when the domain has no checkpoints', async () => {
+      vmSnapModule.asyncExec.mockResolvedValue({ stdout: '', stderr: '' });
+
+      expect(await findLeafCheckpoints('test-domain')).toEqual([]);
+    });
+
+    test('throws when virsh writes to stderr', async () => {
+      vmSnapModule.asyncExec.mockResolvedValue({ stdout: '', stderr: 'boom' });
+
+      await expect(findLeafCheckpoints('test-domain')).rejects.toThrow('boom');
     });
   });
 

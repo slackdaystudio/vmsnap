@@ -107,6 +107,13 @@ describe('general.js', () => {
       expect(() => checkCommand({ status: true, scrub: true, backup: true }))
         .toThrow('Only one command can be run at a time');
     });
+
+    test('counts produce as a command', () => {
+      expect(() => checkCommand({ produce: true })).not.toThrow();
+
+      expect(() => checkCommand({ backup: true, produce: true }))
+        .toThrow('Only one command can be run at a time');
+    });
   });
 
   describe('fileExists', () => {

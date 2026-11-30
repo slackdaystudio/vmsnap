@@ -137,6 +137,32 @@ const findCheckpoints = async (domain) => {
 };
 
 /**
+ * Returns the leaf checkpoints of a domain, the ones no other checkpoint was
+ * taken after.  virtnbdbackup keeps a single linear chain, so a healthy domain
+ * has at most one leaf: its latest checkpoint.
+ *
+ * @param {string} domain the domain to find the leaf checkpoints for
+ * @returns {Promise<Array<string>>} the leaf checkpoint names
+ */
+const findLeafCheckpoints = async (domain) => {
+  const command = [
+    ...getVirshCommand(),
+    'checkpoint-list',
+    domain,
+    '--leaves',
+    '--name',
+  ];
+
+  const { stdout, stderr } = await asyncExec(command.join(' '));
+
+  if (stderr) {
+    throw new Error(stderr);
+  }
+
+  return stdout.split(EOL).filter((c) => c.trim() !== '');
+};
+
+/**
  * Removes all checkpoints from a given domain.
  *
  * @param {string} domain the domain to cleanup checkpoints for
@@ -304,6 +330,7 @@ export {
   isDomainActive,
   fetchAllDomains,
   findCheckpoints,
+  findLeafCheckpoints,
   cleanupCheckpoints,
   fetchAllDisks,
   fetchBlockNodes,
