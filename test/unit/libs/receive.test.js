@@ -21,6 +21,32 @@ import {
   performReceive,
   readStreamMetadata,
 } from '../../../libs/receive.js';
+import { logger } from '../../../vmsnap.js';
+
+// Set failWrite.next to make the receiver's next stream file fail its first
+// write, as a full disk would.
+const failWrite = vi.hoisted(() => ({ next: false }));
+
+vi.mock('fs', async (importOriginal) => {
+  const fs = await importOriginal();
+  const { Writable } = await import('stream');
+
+  return {
+    ...fs,
+    createWriteStream: (...args) => {
+      if (!failWrite.next) {
+        return fs.createWriteStream(...args);
+      }
+
+      failWrite.next = false;
+
+      return new Writable({
+        write: (_chunk, _encoding, callback) =>
+          callback(new Error('ENOSPC: no space left on device, write')),
+      });
+    },
+  };
+});
 
 vi.mock('../../../vmsnap.js', () => ({
   ERR_DOMAINS: 1,
@@ -568,6 +594,57 @@ describe('receive.js', () => {
       );
       expect(existsSync(join(chainDir(), 'evil'))).toBe(false);
       expect(readdirSync(join(output, 'vm1'))).toEqual([CHAIN]);
+    });
+
+    test('blames a failed write on the stream file, not the source', async () => {
+      answer(fullZip());
+      await receive();
+
+      const before = readdirSync(chainDir()).sort();
+
+      answer(incZip(1));
+      failWrite.next = true;
+
+      await expect(receive()).rejects.toMatchObject({ code: 9 });
+
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Receiving vm1 failed: Writing the stream to \S+stream\.zip failed: ENOSPC/,
+        ),
+      );
+      expect(logger.error).not.toHaveBeenCalledWith(
+        expect.stringContaining('source command'),
+      );
+      expect(readdirSync(chainDir()).sort()).toEqual(
+        [...before, '.vmsnap-needs-full'].sort(),
+      );
+      expect(readdirSync(join(output, 'vm1'))).toEqual([CHAIN]);
+    });
+
+    test('says when the source command cannot start', async () => {
+      await expect(
+        receive({ source: `${join(work, 'missing')} {domain} {level}` }),
+      ).rejects.toMatchObject({ code: 9 });
+
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Receiving vm1 failed: The source command could not start: .*ENOENT/,
+        ),
+      );
+    });
+
+    test('names the signal that ended the source command', async () => {
+      const killed = join(work, 'killed.sh');
+
+      writeFileSync(killed, 'kill -TERM $$\n');
+
+      await expect(
+        receive({ source: `sh ${killed} {domain} {level}` }),
+      ).rejects.toMatchObject({ code: 9 });
+
+      expect(logger.error).toHaveBeenCalledWith(
+        'Receiving vm1 failed: The source command was ended by SIGTERM',
+      );
     });
 
     test('clears staging folders a killed run left behind', async () => {

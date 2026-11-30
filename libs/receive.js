@@ -258,35 +258,37 @@ const planBackup = async (chainDir, domain) => {
  *
  * @param {Array<string>} command the command and its arguments
  * @param {string} zipPath where to write the stream
- * @returns {Promise<number>} the command's exit code, or -1 if it didn't
- * start or the stream couldn't be written
+ * @returns {Promise<number|string>} the command's exit code, or the signal
+ * that ended it
+ * @throws if the command can't start or the stream can't be written, so a
+ * local problem isn't reported as the source's
  */
 const fetchStream = async (command, zipPath) => {
   const child = spawn(command[0], command.slice(1), {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
 
-  const exited = new Promise((resolve) => {
-    child.on('error', (err) => {
-      logger.error(`${command[0]} failed to start: ${err.message}`);
+  const exited = new Promise((resolve, reject) => {
+    child.on('error', (err) =>
+      reject(new Error(`The source command could not start: ${err.message}`)),
+    );
 
-      resolve(-1);
-    });
-
-    child.on('close', (code) => resolve(code ?? -1));
+    child.on('close', (code, signal) => resolve(code ?? signal));
   });
+
+  // It can fail while the pipe below is still being awaited; the error still
+  // reaches the caller through the return.
+  exited.catch(() => {});
 
   try {
     await pipeline(child.stdout, createWriteStream(zipPath));
   } catch (err) {
     // A full disk, say.  Stop the source so it doesn't hang on a full pipe.
-    logger.error(`Writing the stream failed: ${err.message}`);
-
     child.kill();
 
-    await exited;
+    await exited.catch(() => {});
 
-    return -1;
+    throw new Error(`Writing the stream to ${zipPath} failed: ${err.message}`);
   }
 
   return exited;
@@ -530,7 +532,9 @@ const clearStaging = async (domainDir) => {
 const fetchBackup = async (domain, plan, staging, source) => {
   await rm(staging, { recursive: true, force: true });
 
-  await mkdir(staging, { recursive: true });
+  // Not recursive: the domain folder exists by now, and a recursive mkdir
+  // reports a full disk as ENOENT.
+  await mkdir(staging);
 
   const zipPath = `${staging}${sep}stream.zip`;
 
@@ -551,7 +555,11 @@ const fetchBackup = async (domain, plan, staging, source) => {
   }
 
   if (code !== 0) {
-    throw new Error(`The source command failed with code ${code}`);
+    throw new Error(
+      typeof code === 'number'
+        ? `The source command failed with code ${code}`
+        : `The source command was ended by ${code}`,
+    );
   }
 
   await checkZip(zipPath);
