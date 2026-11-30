@@ -29,6 +29,10 @@ vi.mock('../../../libs/qemu-img.js', () => ({
   QEMU_IMG: 'qemu-img'
 }));
 
+vi.mock('../../../libs/receive.js', () => ({
+  UNZIP: 'unzip'
+}));
+
 vi.mock('../../../libs/libnbdbackup.js', () => ({
   BACKUP: 'virtnbdbackup'
 }));
@@ -81,6 +85,16 @@ describe('general.js', () => {
 
       await expect(checkDependencies()).rejects.toThrow('Missing dependencies (virsh, qemu-img)');
     });
+
+    test('the receiver only needs unzip', async () => {
+      const commandExists = await import('command-exists');
+      commandExists.default.mockResolvedValue(true);
+
+      await checkDependencies({ receive: true });
+
+      expect(commandExists.default).toHaveBeenCalledTimes(1);
+      expect(commandExists.default).toHaveBeenCalledWith('unzip');
+    });
   });
 
   describe('checkCommand', () => {
@@ -105,6 +119,13 @@ describe('general.js', () => {
         .toThrow('Only one command can be run at a time');
       
       expect(() => checkCommand({ status: true, scrub: true, backup: true }))
+        .toThrow('Only one command can be run at a time');
+    });
+
+    test('counts receive as a command', () => {
+      expect(() => checkCommand({ receive: true })).not.toThrow();
+
+      expect(() => checkCommand({ produce: true, receive: true }))
         .toThrow('Only one command can be run at a time');
     });
 

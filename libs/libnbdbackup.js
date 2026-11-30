@@ -558,4 +558,11 @@ const hasBackupData = async (dir) => {
   }
 };
 
-export { getBackupFolder, performBackup };
+export {
+  checkGroupByMatches,
+  getBackupFolder,
+  isPruningRequired,
+  performBackup,
+  pruneLastMonthsBackups,
+  PRUNING_FREQUENCIES,
+};

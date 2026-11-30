@@ -23,7 +23,9 @@ vi.mock('process', () => ({
 }));
 
 vi.mock('child_process', () => ({
-  exec: vi.fn()
+  exec: vi.fn(),
+  execFile: vi.fn(),
+  spawn: vi.fn()
 }));
 
 vi.mock('util', () => ({

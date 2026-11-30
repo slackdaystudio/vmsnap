@@ -16,6 +16,7 @@ import {
 } from './libs/general.js';
 import { performBackup } from './libs/libnbdbackup.js';
 import { performProduce } from './libs/produce.js';
+import { performReceive } from './libs/receive.js';
 import { printStatusCheck, SCREEN_SIZE } from './libs/print.js';
 import { setLibvirtUri } from './libs/virsh.js';
 
@@ -161,7 +162,7 @@ lock(lockfile, { retries: 10, retryWait: 10000 }, async (lockErr) => {
   }
 
   try {
-    await checkDependencies();
+    await checkDependencies(argv);
 
     if (argv.verbose) {
       logger.info('Dependencies are installed');
@@ -175,6 +176,8 @@ lock(lockfile, { retries: 10, retryWait: 10000 }, async (lockErr) => {
       await performBackup(argv);
     } else if (argv.produce) {
       await performProduce(argv);
+    } else if (argv.receive) {
+      await performReceive(argv);
     } else {
       await printStatusCheck(argv);
     }

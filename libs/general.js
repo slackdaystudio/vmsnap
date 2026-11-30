@@ -11,6 +11,7 @@ import {
 import { cleanupCheckpoints, fetchAllDomains, VIRSH } from './virsh.js';
 import { cleanupBitmaps, QEMU_IMG } from './qemu-img.js';
 import { BACKUP } from './libnbdbackup.js';
+import { UNZIP } from './receive.js';
 
 const SCRUB_TYPE_CHECKPOINT = 'checkpoint';
 
@@ -40,10 +41,13 @@ const createError = (message, code) => {
  */
 
 /**
- * Check if all dependencies are installed
+ * Check if all dependencies are installed.  The receiver runs on a host
+ * without libvirt, so it only needs unzip.
+ *
+ * @param {object} options the command line options (receive)
  */
-const checkDependencies = async () => {
-  const requiredPrograms = [VIRSH, QEMU_IMG, BACKUP];
+const checkDependencies = async ({ receive } = {}) => {
+  const requiredPrograms = receive ? [UNZIP] : [VIRSH, QEMU_IMG, BACKUP];
 
   const missingPrograms = [];
 
@@ -67,12 +71,16 @@ const checkDependencies = async () => {
  * Checks the command line arguments to ensure only one command is being run.
  *
  * @param {object} options the command line options to destructure for status,
- * scrub, backup, and produce.
+ * scrub, backup, produce, and receive.
  */
-const checkCommand = ({ status, scrub, backup, produce }) => {
+const checkCommand = ({ status, scrub, backup, produce, receive }) => {
   let commandCount = 0;
 
   if (produce) {
+    ++commandCount;
+  }
+
+  if (receive) {
     ++commandCount;
   }
 
